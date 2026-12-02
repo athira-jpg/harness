@@ -22,7 +22,7 @@ from claims_intake.loop import run as run_loop
 from claims_intake.pricing import estimate_cost_usd
 from claims_intake.session import ClaimSession
 from claims_intake.system_prompt import SYSTEM_PROMPT
-from claims_intake.tools import TOOL_SCHEMAS, make_executor
+from claims_intake.tools import CLAIM_TYPES, TOOL_SCHEMAS, make_executor
 from claims_intake.tracer import Tracer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +39,36 @@ class FixtureResult:
     error: str | None
     elapsed_s: float
     clarifications_asked: int
+
+
+def _apply_terminal_outcome_backstop(session: ClaimSession, tool_executor: Any) -> str | None:
+    if session.terminal_called:
+        return None
+
+    classification = session.classification
+    candidate_types = (
+        [classification["claim_type"]] if classification is not None else list(CLAIM_TYPES)
+    )
+    confidence = (
+        float(classification.get("confidence", 0.0)) if classification is not None else 0.0
+    )
+    result = tool_executor(
+        "escalate_to_human",
+        {
+            "reason": "model_ended_without_terminal_tool",
+            "structured_summary": {
+                "policy_id": session.policy_id,
+                "root_cause": "The model ended its turn without routing or escalating the claim.",
+                "candidate_claim_types": candidate_types,
+                "case_facts": dict(session.case_facts),
+                "recommended_action": "Human reviewer should complete intake and choose the disposition.",
+                "confidence": confidence,
+            },
+        },
+    )
+    if not session.terminal_called:
+        return f"terminal outcome backstop failed: {result}"
+    return None
 
 
 def _run_one(
@@ -79,6 +109,7 @@ def _run_one(
                 budget=budget,
                 tracer=tracer,
             )
+            error = _apply_terminal_outcome_backstop(session, executor)
         except (BudgetExceeded, UnexpectedStopReason) as exc:
             error = f"{type(exc).__name__}: {exc}"
     return FixtureResult(

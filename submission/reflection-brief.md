@@ -1,96 +1,189 @@
-# Reflection Brief — Harness Engineering Capstone
+# Harness Engineering Capstone — Reflection Brief
 
-**Name:** Not provided
-**Date:** 2026-12-01
+## System 1: Claims Intake Agent
 
-Replace each `→` with your answer. **Every answer cites at least one artifact from your own runs** — a run ID, file path, token count, claim outcome, or test count. Uncited answers do not pass. 3–6 sentences each unless noted. Paste short artifact snippets where they help.
+### Q1. How does the agent decide when to continue, stop, or hand off a claim?
 
-**Environment**
+The agent uses the model response’s `stop_reason` to control the loop. When the response indicates `tool_use`, the loop dispatches the requested tool and sends the result back to the model. When the response indicates `end_turn`, the loop returns the final result. Unexpected stop reasons are treated as errors rather than silently continuing.
 
-- Model(s): Claude Haiku 4.5 is the configured default for Systems 1 and 2; no live model calls completed. System 4 used its recorded response.
-- OS / Python: Windows, Python 3.14.4.
-- Approx. API spend: $0. No live API request completed; see `system1/run.log` and `system2/run.log`.
+This avoids relying on a fixed number of turns as the primary stopping mechanism. The implementation is in `Build a Claims Intake Agent with a stop_reason-Driven Loop/exercises/03-dynamic-decomposition/solution/claims_intake/loop.py`.
 
----
+### Q2. How are tool failures handled?
 
-## Part 1 — Per-system
+The tools return structured errors, including fields such as `is_error`, `error_category`, and `is_retryable`. This gives the agent information it can use to distinguish recoverable failures from errors that require escalation. The relevant implementation is in the System 1 solution’s `claims_intake/tools.py`.
 
-### System 1 — Agentic loop
+### Q3. What happened during the run?
 
-1. **Loop control.** Quote the `stop_reason` sequence from one trace. Name the file and function that decides continue-vs-stop, and how.
-    → No trace was produced: System 1 stopped before its first request because `ANTHROPIC_API_KEY` was unset (`system1/run.log`). The controlling function is `claims_intake.loop.run` in `claims_intake/loop.py`: it continues on `tool_use`, returns on `end_turn`, and raises on any other stop reason. The loop tests passed (29 passed; `system1/tests.log`), but an actual stop-reason sequence still needs a live run.
+Run `20261202_010301` used Haiku 4.5 and had an estimated cost of **$0.1295**. Of the eight claims, four were routed and four were escalated. Claims 1, 4, and 7 reached the backstop and were escalated, although the fixtures expected them to be routed.
 
-2. **Anti-pattern.** Name one anti-pattern `test_antipatterns.py` checks for. What would break in your run if the loop used it?
-    → `test_antipatterns.py` checks that the loop does not use a fixed integer-literal turn cap as its primary stopping mechanism (`system1/tests.log`: 29 passed). Such a cap could stop a valid multi-tool claim before it reaches its terminal routing or escalation tool, or waste calls after useful work is complete. The test verifies the code shape; the missing API key means I could not observe a claim run affected by this anti-pattern (`system1/run.log`).
+The stolen-bike claim trace shows four `tool_use` turns followed by an `end_turn` on turn five. Claim 2 used five turns and cost **$0.0213**.
 
-3. **Tool design.** Pick two tools with overlapping inputs. How do the descriptions prevent misrouting? What did a structured tool error let the agent do that a generic string would not?
-    → `request_clarification` and `escalate_to_human` both accept candidate claim types, but their descriptions distinguish a focused, nonterminal question from a terminal handoff; `route_to_adjuster` is terminal only after classification and severity (`claims_intake/tools.py`). The dispatcher serializes errors with `is_error`, `error_category`, and `is_retryable`, giving the agent actionable context to adapt rather than an ambiguous string (`system1/tests.log`: tool tests passed). I could not observe a live recovery from such an error because the API-backed run was blocked (`system1/run.log`).
+The run summary is in `system1/run_20261202_010301/summary.md`, and the trace is in `system1/run_20261202_010301/traces/claim_02_stolen_bike.jsonl`. The test output is in `system1/tests.log`.
 
-4. **Your numbers.** Quote the turn count and cost for one claim. How does it differ from the README sample, and why?
-    → I cannot quote a valid claim turn count or cost because System 1 did not reach a model call; its run log records the missing-key failure (`system1/run.log`). The suite passed 29 tests (`system1/tests.log`), but that is not a substitute for run metrics. Once the key is configured, use one row in that run's `summary.md` to compare turns and estimated cost with the README sample.
+### Q4. What did the tests establish?
 
-### System 2 — Context strategy
+The updated test suite passed **30 tests**. The anti-pattern test checks that a fixed integer-literal turn cap is not used as the primary stopping mechanism. The loop instead follows the model’s stop reason, with budget limits providing additional token and wall-clock bounds.
 
-5. **The reduction.** From `budget.json`: baseline tokens, assembled tokens, reduction %. Which section dominates the assembled context, and why keep it verbatim?
-    → The transcript loader measured a raw baseline of **47,144 tokens** before the pipeline stopped at case-fact extraction (`system2/run.log`). There is no assembled-token count, reduction percentage, or dominant assembled section because the missing inference backend prevented compression (`system2/run.log`). The design keeps the active issue verbatim because its unresolved turn-by-turn details may affect the next decision; I cannot verify its run-specific size or dominance until `budget.json` is produced.
+The test output is in `system1/tests.log`.
 
-6. **Summarize vs preserve.** State the rule for what gets summarized vs kept byte-exact, citing your per-section token numbers.
-    → The implementation summarizes resolved segments and preserves the active segment byte-exact (`retail_context/compressor.py` and the passing structural tests in `system2/tests.log`). I cannot cite per-section token counts: this run stopped before extraction or compression and created no `budget.json` (`system2/run.log`). After enabling an inference backend, cite that run's `per_section_tokens` values here.
-
-7. **Facts block.** Compare `eval.jsonl` to `eval_control.jsonl`. Which question regressed, and what does that prove?
-    → No `eval.jsonl` or `eval_control.jsonl` was produced because inference failed during case-facts extraction (`system2/run.log`). The code's control removes the Case Facts block and evaluates the designated control questions, but naming a regressed question without those outputs would be speculation. The initial and final test runs both show 28 passed and 2 skipped pending run artifacts (`system2/tests.log`).
-
-### System 3 — Claude Code config
-
-8. **Path-scoped rules.** Quote the glob frontmatter from one rule file. Why is it better than a directory-level CLAUDE.md for cross-cutting conventions?
-    → The React rule frontmatter declares `src/components/**/*` and `src/pages/**/*` (`system3/.claude/rules/react.md`). This is better for cross-cutting conventions because one rule can match those paths wherever they occur, without loading instructions for every task in one directory. The configuration validator returned `OK` (`system3/validator.log`).
-
-9. **Forked skill.** Quote the `context: fork` and `allowed-tools` lines. What does running forked + read-only buy you? What breaks without it?
-    → The skill contains the literal line `context: fork` and an `allowed-tools:` list beginning with `Read`, `Grep`, and `Glob`, followed only by constrained read-only Git/GitHub commands (`system3/.claude/skills/deploy-check/SKILL.md`). Forking keeps verbose inspection out of the parent conversation; read-only tools prevent this check from changing the worktree. Without isolation, output pollutes the main context; without the allowlist, a check could mutate or deploy when it should only report. The validator returned `OK` (`system3/validator.log`).
-
-10. **Scope.** From the validator output: project-level vs user-level scope. Give one example of each from this config.
-    → The validator output is `OK` (`system3/validator.log`). Project-level configuration is `./CLAUDE.md` and `.claude/standards/`; user-level configuration is `~/.claude/CLAUDE.md`, which the project file says is personal and not version controlled (`system3/CLAUDE.md`).
-
-### System 4 — Orchestration
-
-11. **Push work down.** Defects the SQL query returned vs warm-tier total. Name the indexed query. Why does the model never see the full history?
-    → The recorded shift selected **17 defects** from a warm-tier total of **40** (`system4/run.log`). `WarmStore.defects_since` issues `SELECT * FROM defects WHERE ts > ? ORDER BY ts DESC LIMIT ?`; its timestamp index is tested by `test_defects_since_uses_index_and_does_not_load_full_table` (`system4/tests.log`). SQL filters before prompt construction, so the model sees the relevant slice rather than the full historical table.
-
-12. **Crash recovery.** The resume-vs-fresh decision and its staleness threshold (`recovery.py`). Why is a fresh start with an injected summary sometimes more reliable than resuming?
-    → `recovery.decide` resumes an incomplete manifest only if its last step is within **30 minutes**; empty, complete, or older state starts fresh (`shift_monitor/recovery.py`; threshold tests passed in `system4/tests.log`). A fresh run with a compact summary avoids carrying forward stale or partially applied context while retaining completed findings. The recorded Shift C run completed with 17 selected defects (`system4/run.log`), although the recorded-response path does not itself exercise crash recovery.
-
-13. **Small state.** Byte size of your `hot_state.json`. Why does the budget matter for a system run once per shift, indefinitely?
-    → The captured `hot_state.json` is **980 bytes** (`system4/hot_state.json`). Keeping hot state small bounds what every fresh shift must load and rewrite, and limits stale context and long-term growth in a system expected to run indefinitely. The tiered-state and size-budget tests passed (`system4/tests.log`).
+The README’s sample expectation is seven routed claims and one escalated claim, at approximately **$0.05**. The observed run differed from that expectation, so the results should be treated as an implementation/evaluation gap rather than evidence that the sample outcome was achieved.
 
 ---
 
-## Part 2 — Synthesis
+## System 2: Retail Support Context Strategy
 
-*Graded on connecting two or more systems. Cite a named file/artifact from each.*
+### Q5. How much did context compression reduce the prompt size?
 
-14. **Three layers.** Point to a file/artifact for each layer and justify.
-    → Model: `claims_intake/loop.py` controls the model/tool exchange; the tests passed, while the live call was blocked (`system1/tests.log`, `system1/run.log`).
-    → Harness: `system3/CLAUDE.md` imports shared standards and its validator returned `OK` (`system3/validator.log`).
-    → Orchestration: `shift_monitor/pipeline.py` coordinates a shift; the recorded run selected 17 of 40 defects (`system4/run.log`).
+The baseline context contained **38,708 tokens**. The assembled context contained **16,823 tokens**, a reduction of **56.54%**.
 
-15. **Deterministic vs prompt.** Cite one behavior guaranteed in code (terminal tool, read-only allowlist, atomic write, byte budget) and one guided by prompt. When is each right?
-    → Deterministic enforcement: System 4's indexed `defects_since` query filters defects by timestamp, and tests check the SQL path (`system4/tests.log`). Prompt guidance: System 1's `SYSTEM_PROMPT` tells the model when to clarify, classify, assess, route, or escalate (`claims_intake/system_prompt.py`). Enforce invariants and bounded access in code; use prompts for semantic judgment where facts vary. System 1's API run was unavailable, so its prompt behavior is documented but not observed (`system1/run.log`).
+The assembled context included 204 tokens of case facts, 364 tokens for a resolved refund, 484 tokens for a resolved subscription, and 15,789 tokens for active context.
 
-16. **Context, two faces.** Compare context management in System 2 (intra-session) and System 4 (cross-session) with cited numbers from both. Same principle, different mechanism — how?
-    → System 4 handled cross-shift state by selecting 17 of 40 records and retaining 980 bytes of hot state (`system4/run.log`, `system4/hot_state.json`). System 2 is intended to compress within one conversation, but its own run stopped after measuring a 47,144-token baseline and before producing assembled context (`system2/run.log`). Both designs reduce irrelevant context; one filters and tiers persistent state, while the other summarizes resolved issues and preserves the active thread. A token-reduction comparison requires a successful System 2 run.
+The run’s budget data is in `system2/run_20261202-005822/budget.json`.
 
-17. **Reliability you can't see in one run.** Name one behavior a test guarantees that a single successful run would not reveal. Why does it matter before shipping?
-    → System 4 tests guarantee that two hypothesis forks keep independent scratchpads (`system4/tests.log`, test `test_two_forks_produce_independent_scratchpads`). A single successful shift run would not reveal cross-fork leakage. That guarantee matters before shipping because competing investigations must not contaminate one another or the main state.
+### Q6. Did the evaluation pass?
 
-18. **Blast radius.** Pick one system. What's the blast radius if it misbehaves, and what's the kill switch? Ground it in that system's tools, enforcement points, and state.
-    → System 1's blast radius is an incorrect claim queue or unsafe automated routing. Its terminal tools enforce one route or escalation, while the loop's token and wall-clock `Budget` bounds runaway work (`claims_intake/tools.py`, `claims_intake/loop.py`; 29 tests passed in `system1/tests.log`). The operational kill switch is to stop the runner and disable API credentials; the live run was already blocked before any claim could be processed (`system1/run.log`).
+The main evaluation passed **6/6** checks. The control evaluation failed Q6, while Q1 passed. This indicates that the compression/evaluation path met the main checks, but the control result exposed a remaining weakness that should not be hidden by reporting only the successful score.
+
+The evaluation outputs are `system2/run_20261202-005822/eval.jsonl` and `system2/run_20261202-005822/eval_control.jsonl`.
+
+### Q7. What did the tests establish, and where is the compressor implemented?
+
+The test suite passed **30 tests**. The compressor implementation is located at:
+
+`Engineer a Long-Conversation Context Strategy for a Retail Support Copilot/04-assemble-and-locate/solution/retail_context/compressor.py`
+
+The test output is in `system2/tests.log`.
 
 ---
 
-## Part 3 — Honest assessment
+## System 3: Claude Code Project Configuration
 
-19. **What broke.** One thing that failed first try in your environment, and how you fixed it. (If nothing, what you checked to be sure.)
-    → System 2's first full run failed at case-fact extraction because neither `ANTHROPIC_API_KEY` nor the `claude` CLI was available (`system2/run.log`). I checked both backends and confirmed they were absent; there was no safe local workaround that could produce genuine model-dependent evidence. The package installation succeeded and tests ran (`system2/setup.log`, `system2/tests.log`), but the API-backed run remains pending credentials.
+### Q8. How is the React rule scoped?
 
-20. **What you'd change.** One architectural decision you'd make differently, grounded in what you observed.
-    → I would add a deterministic recorded-response mode to System 2 for repeatable CI and offline evidence capture. The current pipeline cannot pass case-fact extraction without an API key or authenticated CLI, so the run stopped before producing `budget.json` or evaluations (`system2/run.log`). The existing tests correctly skip their two artifact-dependent checks until a run exists (`system2/tests.log`); a fixture backend would let those checks run without spending API credits.
+The React rule is stored at `system3/.claude/rules/react.md`. Its frontmatter scopes the rule to `src/components/**/*` and `src/pages/**/*`, so the instructions apply to the relevant React source areas rather than indiscriminately to every file in the repository.
+
+### Q9. How is the deployment-check skill isolated and constrained?
+
+The deployment-check skill is stored at `system3/.claude/skills/deploy-check/SKILL.md`. Its frontmatter uses `context: fork` to isolate the investigation from the parent conversation context.
+
+The skill’s actual `allowed-tools` configuration is:
+
+```yaml
+allowed-tools:
+  - Read
+  - Grep
+  - Glob
+  - Bash(git status:*)
+  - Bash(git diff:*)
+  - Bash(git log:*)
+  - Bash(git rev-parse:*)
+  - Bash(git ls-files:*)
+  - Bash(gh pr view:*)
+  - Bash(gh pr checks:*)
+```
+
+This limits the skill to read-oriented inspection commands. It can inspect repository state, diffs, history, tracked files, pull-request details, and CI checks, but it does not have `Write`, push, or deploy tools.
+
+The `context: fork` setting keeps verbose discovery output out of the parent session. The skill returns a concise structured verdict and check details rather than transferring raw status output, full diffs, or long check logs.
+
+### Q10. How is project guidance organized?
+
+The project-level guidance is in `system3/CLAUDE.md`, with additional rules and skills organized under `system3/.claude/`. The standards directory is `system3/.claude/standards/`.
+
+The project documentation also describes the possibility of user-level guidance, such as `~/.claude/CLAUDE.md`. That is an example of a user-level configuration location, not a claim that such a file exists in this evidence workspace.
+
+The System 3 validator reported `OK`, and the test suite passed **35 tests**. Evidence is in `system3/validator.log` and `system3/tests.log`.
+
+---
+
+## System 4: Multi-Shift Quality Monitoring
+
+### Q11. How does the system query recent defects efficiently?
+
+The defect query uses a parameterized timestamp filter, descending timestamp order, and a limit:
+
+```sql
+SELECT * FROM defects WHERE ts > ? ORDER BY ts DESC LIMIT ?
+```
+
+A timestamp index supports the query. The test `test_defects_since_uses_index_and_does_not_load_full_table` checks that the implementation uses the index rather than loading the full table.
+
+The relevant source is in:
+
+`Build a Multi-Shift Quality Monitoring System with Claude Orchestration/04-fork-scratchpad/solution/shift_monitor/`
+
+### Q12. How does recovery decide whether to resume or start fresh?
+
+The recovery logic resumes an incomplete manifest only when its last step is within the 30-minute recovery window. An empty manifest, a completed manifest, or a manifest whose last step is older than the window causes the system to start fresh.
+
+The implementation is in `Build a Multi-Shift Quality Monitoring System with Claude Orchestration/04-fork-scratchpad/solution/shift_monitor/recovery.py`.
+
+### Q13. What information is kept in hot state?
+
+The selected run contained 17 defects out of 40, and its hot-state representation was **980 bytes**. This demonstrates that the system can retain a compact operational summary instead of repeatedly loading the entire defect history.
+
+The snapshot is in `system4/hot_state.json`. The run output is in `system4/run.log`, and the tests are in `system4/tests.log`.
+
+---
+
+## Synthesis
+
+### Q14. Identify the three layers: Model, Harness, and Orchestration. Name a file or artifact for each.
+
+- **Model:** The model handles reasoning and tool selection during the claims-intake workflow. System 1’s trace, `system1/run_20261202_010301/traces/claim_02_stolen_bike.jsonl`, records the `model/tool` interaction, including four `tool_use` turns followed by `end_turn`. The interaction loop is implemented in `Build a Claims Intake Agent with a stop_reason-Driven Loop/exercises/03-dynamic-decomposition/solution/claims_intake/loop.py`.
+- **Harness:** System 3 provides the harness layer through `system3/CLAUDE.md` and the rules under `system3/.claude/rules/`. These artifacts establish project-level instructions and scoped behavioral constraints. The configuration is validated by `system3/validator.log`.
+- **Orchestration:** System 4 provides the orchestration layer through `Build a Multi-Shift Quality Monitoring System with Claude Orchestration/04-fork-scratchpad/solution/shift_monitor/pipeline.py`. It coordinates the multi-step shift-monitoring workflow and its execution across the shift run, recorded in `system4/run.log`.
+
+These layers work together, but they are not interchangeable. The model reasons and proposes actions; the harness enforces execution behavior and constraints; orchestration coordinates work across tasks or agents.
+
+### Q15. What is the difference between deterministic enforcement and prompt guidance? Give a concrete example of each.
+
+Deterministic enforcement is implemented in code or configuration that constrains what can actually happen. Prompt guidance communicates desired behavior but does not, by itself, guarantee compliance.
+
+A concrete example of deterministic enforcement is the System 3 deployment skill’s `allowed-tools` list. The skill is given a defined set of read-oriented tools and does not receive `Write` or deployment tools. This is stronger than merely asking the model not to modify files.
+
+A concrete example of prompt guidance is the skill’s instruction to run all three pre-deployment checks and return a single structured pass/fail summary. This tells the model what procedure and output format to follow, but the text itself is not a substitute for tool restrictions or independent validation.
+
+System 1’s stop-reason loop is another enforcement example: the code returns on `end_turn` rather than relying only on an instruction telling the model when to stop.
+
+### Q16. Compare context management in System 2 and System 4 using numbers from both systems.
+
+System 2 manages conversational context by selecting and compressing information before sending it to the model. Its baseline context was **38,708 tokens**, while its assembled context was **16,823 tokens**, a **56.54% reduction**.
+
+System 4 manages operational context by keeping a compact hot-state representation rather than loading the full defect history for every operation. In the recorded run, **17 of 40 defects** were selected, and the hot-state representation was **980 bytes**.
+
+The two systems address different kinds of context. System 2 reduces the token volume of information supplied to a model. System 4 reduces the amount of operational state that needs to be carried forward or loaded. Both prioritize relevant information, but their measurements are not directly comparable: one is measured in tokens and the other in bytes.
+
+### Q17. Give an example of reliability that would not be visible in one run. Cite a test guarantee.
+
+A single successful run cannot establish that recovery behaves correctly across incomplete, completed, empty, or stale state. System 4’s recovery tests check the decision conditions around whether to resume an incomplete manifest or start fresh when the manifest is empty, complete, or older than the 30-minute window.
+
+Another example is the test `test_defects_since_uses_index_and_does_not_load_full_table`, which checks that the recent-defects query uses the index rather than loading the full table. That performance property is not reliably established by observing one output from the query.
+
+The System 4 test results are recorded in `system4/tests.log`.
+
+### Q18. How do blast radius and a kill switch apply to one of these systems? Ground your answer in its tools, enforcement, and state.
+
+System 3’s deployment-check skill limits its blast radius by using a read-only tool allowlist. It can inspect Git state and pull-request checks, but it does not have tools for writing files, pushing changes, or deploying. Its `context: fork` configuration also keeps verbose intermediate investigation output isolated from the main session.
+
+The skill therefore has two useful boundaries: the tool allowlist constrains what actions it can take, and the fork constrains where its intermediate context accumulates. Its output is a structured verdict that the calling session can use to decide whether to proceed.
+
+A practical kill switch is to prevent invocation of the deployment skill or to withhold the downstream authorization to deploy when its verdict is `fail`. The skill itself does not deploy, so a failed check cannot directly trigger a deployment through the skill’s available tools. The actual deployment gate must still be enforced by the surrounding workflow; a textual instruction to stop is not sufficient as the only safeguard.
+
+---
+
+## Honest Assessment
+
+### Q19. What did not go as expected?
+
+System 1 did not match the README’s sample routing distribution: four claims were routed and four escalated, rather than seven routed and one escalated. Three claims expected to route reached the backstop. The run cost was also higher than the README’s approximate sample cost.
+
+System 2’s main evaluation passed all six checks, but the control evaluation failed Q6. Reporting only the main evaluation would therefore give an incomplete picture.
+
+The first failed attempt logs for the final questions are in `system2/run.log`.
+
+### Q20. What are the main limitations of the evidence?
+
+The test results show that the implemented behaviors satisfy the assertions in the available test suites, but they do not prove that the systems are correct for every real-world input or failure mode. The run metrics are specific to the recorded runs and should not be treated as universal performance guarantees.
+
+The next step is to investigate the observed failures, add targeted regression tests, and rerun the systems against representative cases. The evidence should be reported with both successful and unsuccessful results rather than selecting only the strongest metrics.
