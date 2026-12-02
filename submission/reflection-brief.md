@@ -4,7 +4,7 @@
 
 ### Q1. How does the agent decide when to continue, stop, or hand off a claim?
 
-The agent uses the model response’s `stop_reason` to control the loop. When the response indicates `tool_use`, the loop dispatches the requested tool and sends the result back to the model. When the response indicates `end_turn`, the loop returns the final result. Unexpected stop reasons are treated as errors rather than silently continuing.
+The function `run()` in `claims_intake/loop.py` decides whether to continue or stop based on the model response’s `stop_reason`: it dispatches the requested tool and continues when the reason is `tool_use`, and returns the final result when the reason is `end_turn`. Unexpected stop reasons are treated as errors rather than silently continuing.
 
 This avoids relying on a fixed number of turns as the primary stopping mechanism. The implementation is in `Build a Claims Intake Agent with a stop_reason-Driven Loop/exercises/03-dynamic-decomposition/solution/claims_intake/loop.py`.
 
@@ -36,13 +36,13 @@ The README’s sample expectation is seven routed claims and one escalated claim
 
 The baseline context contained **38,708 tokens**. The assembled context contained **16,823 tokens**, a reduction of **56.54%**.
 
-The assembled context included 204 tokens of case facts, 364 tokens for a resolved refund, 484 tokens for a resolved subscription, and 15,789 tokens for active context.
+The assembled context included 204 tokens of extracted Case Facts, 364 tokens for the resolved refund, 484 tokens for the resolved subscription, and 15,789 tokens for the active issue. The refund and subscription sections are summarized because they are resolved history; the Case Facts block is extracted to preserve compact facts needed to answer questions. The active section, the largest at 15,789 tokens, is kept byte-exact so details such as the new card's last four digits and the status token survive unchanged. The `test_active_segment_byte_exact` test verifies that preservation; the passing test log is `system2/tests.log`.
 
 The run’s budget data is in `system2/run_20261202-005822/budget.json`.
 
 ### Q6. Did the evaluation pass?
 
-The main evaluation passed **6/6** checks. The control evaluation failed Q6, while Q1 passed. This indicates that the compression/evaluation path met the main checks, but the control result exposed a remaining weakness that should not be hidden by reporting only the successful score.
+The main evaluation passed **6/6** checks. The control evaluation removes the Case Facts block: Q6 then fails while Q1 passes. That regression shows the extracted facts provide information beyond what is repeated in the active section, rather than merely duplicating it. This remaining weakness should not be hidden by reporting only the successful score.
 
 The evaluation outputs are `system2/run_20261202-005822/eval.jsonl` and `system2/run_20261202-005822/eval_control.jsonl`.
 
@@ -60,7 +60,7 @@ The test output is in `system2/tests.log`.
 
 ### Q8. How is the React rule scoped?
 
-The React rule is stored at `system3/.claude/rules/react.md`. Its frontmatter scopes the rule to `src/components/**/*` and `src/pages/**/*`, so the instructions apply to the relevant React source areas rather than indiscriminately to every file in the repository.
+The React rule is stored at `system3/.claude/rules/react.md`. Its frontmatter scopes the rule to `src/components/**/*` and `src/pages/**/*`, so the instructions apply to the relevant React source areas rather than indiscriminately to every file in the repository. A glob-based path rule is preferable to a directory-level `CLAUDE.md` for conventions that cut across folders: the glob follows matching files wherever they live, while a directory-level file applies only within its own directory tree. This follows the preference recorded in `system3/CLAUDE.md` for rules with globs.
 
 ### Q9. How is the deployment-check skill isolated and constrained?
 
@@ -117,6 +117,8 @@ The relevant source is in:
 The recovery logic resumes an incomplete manifest only when its last step is within the 30-minute recovery window. An empty manifest, a completed manifest, or a manifest whose last step is older than the window causes the system to start fresh.
 
 The implementation is in `Build a Multi-Shift Quality Monitoring System with Claude Orchestration/04-fork-scratchpad/solution/shift_monitor/recovery.py`.
+
+A fresh start with the findings captured in the manifest injected as a summary can be more reliable than resuming stale partial work: it retains known results without depending on intermediate state that may no longer be valid. Forked investigations are isolated as well: `fork.py` copies the base hot state into a fork-specific folder, each fork writes to its own scratchpad, and merging appends entries to the main scratchpad without rewriting existing entries. The base hot-state file is never rewritten by the fork or merge. The tests `test_fork_for_hypothesis_copies_state_without_mutating_base` and `test_merge_findings_appends_without_rewriting_existing` cover these guarantees; results are in `system4/tests.log`.
 
 ### Q13. What information is kept in hot state?
 
@@ -184,6 +186,6 @@ The first failed attempt logs for the final questions are in `system2/run.log`.
 
 ### Q20. What are the main limitations of the evidence?
 
-The test results show that the implemented behaviors satisfy the assertions in the available test suites, but they do not prove that the systems are correct for every real-world input or failure mode. The run metrics are specific to the recorded runs and should not be treated as universal performance guarantees.
+The test results show that the implemented behaviors satisfy the assertions in the available test suites, but they do not prove that the systems are correct for every real-world input or failure mode. For example, `system1/run_20261202_010301/escalations.jsonl` records four backstop escalations; three claims expected to route (claims 1, 4, and 7) were escalated because the model ended without a terminal tool call. In System 2, `system2/run_20261202-005822/eval_control.jsonl` shows Q6 failing when the Case Facts block is removed. These are concrete limits in the observed run and evaluation, not universal performance guarantees.
 
 The next step is to investigate the observed failures, add targeted regression tests, and rerun the systems against representative cases. The evidence should be reported with both successful and unsuccessful results rather than selecting only the strongest metrics.
